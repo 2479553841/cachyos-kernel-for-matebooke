@@ -6,7 +6,7 @@ on:
       kernel:
         description: '选择编译的内核'
         required: true
-        default: 'linux-cachyos-bore'
+        default: 'linux-cachyos'
         type: choice
         options:
           - linux-cachyos
@@ -19,6 +19,15 @@ on:
           - linux-cachyos-hardened
           - linux-cachyos-rc
           - linux-cachyos-rt-bore
+
+      processor_opt:
+        description: 'x86-64 level (V4 needs AVX-512 confirmed in BIOS)'
+        required: true
+        default: 'GENERIC_V4'
+        type: choice
+        options:
+          - GENERIC_V3
+          - GENERIC_V4
 
       compiler:
         description: '选择编译器'
@@ -85,7 +94,7 @@ jobs:
           ## zfs
           # find . -name "PKGBUILD" | xargs -I {} sed -i "s/_build_zfs:=no/_build_zfs:=yes/" {}
           ## v4架构
-          find . -name "PKGBUILD" | xargs -I {} sed -i "s/_processor_opt:=/_processor_opt:=GENERIC_V4/" {}
+          find . -name "PKGBUILD" | xargs -I {} sed -i "s/_processor_opt:=/_processor_opt:=${{ inputs.processor_opt }}/" {}
           find . -name "PKGBUILD" | xargs -I {} sed -i "s/_use_auto_optimization:=yes/_use_auto_optimization:=no/" {}
           ## N卡
           # find . -name "PKGBUILD" | xargs -I {} sed -i "s/_build_nvidia_open:=no/_build_nvidia_open:=yes/" {}
@@ -93,15 +102,14 @@ jobs:
           # find . -name "PKGBUILD" | xargs -I {} sed -i "s/_build_r8125:=no/_build_r8125:=yes/" {}
           ## bbr3
           find . -name "PKGBUILD" | xargs -I {} sed -i "s/_tcp_bbr3:=no/_tcp_bbr3:=yes/" {}
-          ## 默认性能（有问题，不管开不开cpu都锁在5w）
-          find . -name "PKGBUILD" | xargs -I {} sed -i "s/_per_gov:=no/_per_gov:=yes/" {}
+          ## performance governor 不开：平板 9-15W 纯耗电
 
           echo "当前选择的内核: ${{ inputs.kernel }}"
           echo "当前选择的编译器: ${{ inputs.compiler }}"
-          
+
           ## gcc内核不用lto
           find . -name "PKGBUILD" | xargs -I {} sed -i "s/_use_llvm_lto:=thin/_use_llvm_lto:=none/" {}
-          
+
           if [ "${{ inputs.compiler }}" == "gcc" ]; then
             echo "🔨 正在使用 GCC (无 LTO) 编译..."
 
@@ -119,7 +127,7 @@ jobs:
             echo "🔨 正在使用 LLVM ThinLTO 编译..."
 
             find . -name "PKGBUILD" | xargs -I {} sed -i "s/_use_llvm_lto:=none/_use_llvm_lto:=thin/" {}
-            
+
             files=$(find . -name "PKGBUILD")
             for f in $files
             do
