@@ -1,0 +1,210 @@
+From: cuxc/Huawei-DRC-WXX (rebased to CachyOS 7.3.9-1 source, intel_dsi_vbt.c GPIO-skip section dropped)
+Subject: [PATCH] drm/i915: Huawei DRC-WXX dual-link DSI workaround (quirk, HSYNC, TE, initial commit)
+
+Merged-set notes: GPIO bypass/resume come from macrwfuse 0040/0043, so the
+unconditional VBT GPIO skip from the original cuxc patch is removed here --
+it would also block the resume GPIO replay. DSB is disabled via the DMI
+quirk (enable_dsb=false), so macrwfuse 0041 is not needed.
+
+--- a/drivers/gpu/drm/i915/display/intel_quirks.h
++++ b/drivers/gpu/drm/i915/display/intel_quirks.h
+@@ -25,6 +25,7 @@ enum intel_quirk_id {
+ 	QUIRK_DISABLE_PSR2,
+ 	QUIRK_ENABLE_DPCD_BACKLIGHT,
+ 	QUIRK_DDI_A_FORCE_4_LANES,
++	QUIRK_DSI_DRC_WXX,
+ };
+ 
+ void intel_init_quirks(struct intel_display *display);
+--- a/drivers/gpu/drm/i915/display/intel_quirks.c
++++ b/drivers/gpu/drm/i915/display/intel_quirks.c
+@@ -120,6 +120,14 @@ static void quirk_enable_dpcd_backlight(struct intel_dp *intel_dp)
+ 	drm_info(display->drm, "Applying Enable DPCD Backlight quirk\n");
+ }
+ 
++static void quirk_dsi_drc_wxx(struct intel_display *display)
++{
++	intel_set_quirk(display, QUIRK_DSI_DRC_WXX);
++	display->params.enable_dsb = false;
++	drm_info(display->drm,
++		 "Applying Huawei DRC-WXX dual-link DSI workaround (DSB disabled)\n");
++}
++
+ struct intel_quirk {
+ 	int device;
+ 	int subsystem_vendor;
+@@ -163,6 +171,18 @@ static int intel_dmi_no_pps_backlight(const struct dmi_system_id *id)
+ }
+ 
+ static const struct intel_dmi_quirk intel_dmi_quirks[] = {
++	{
++		.dmi_id_list = &(const struct dmi_system_id[]) {
++			{
++				.ident = "Huawei DRC-WXX",
++				.matches = {DMI_EXACT_MATCH(DMI_SYS_VENDOR, "HUAWEI"),
++					    DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "DRC-WXX"),
++				},
++			},
++			{ }
++		},
++		.hook = quirk_dsi_drc_wxx,
++	},
+ 	{
+ 		.dmi_id_list = &(const struct dmi_system_id[]) {
+ 			{
+--- a/drivers/gpu/drm/i915/display/intel_display_driver.c
++++ b/drivers/gpu/drm/i915/display/intel_display_driver.c
+@@ -545,9 +545,14 @@ int intel_display_driver_probe(struct intel_display *display)
+ 	 * are already calculated and there is no assert_plane warnings
+ 	 * during bootup.
+ 	 */
+-	ret = intel_initial_commit(display);
+-	if (ret)
+-		drm_dbg_kms(display->drm, "Initial modeset failed, %d\n", ret);
++	if (intel_has_quirk(display, QUIRK_DSI_DRC_WXX)) {
++		drm_info(display->drm,
++			 "Skipping initial display commit for Huawei DRC-WXX\n");
++	} else {
++		ret = intel_initial_commit(display);
++		if (ret)
++			drm_dbg_kms(display->drm, "Initial modeset failed, %d\n", ret);
++	}
+ 
+ 	intel_overlay_setup(display);
+ 
+--- a/drivers/gpu/drm/i915/display/icl_dsi.c
++++ b/drivers/gpu/drm/i915/display/icl_dsi.c
+@@ -51,6 +51,7 @@
+ #include "intel_dsi_vbt.h"
+ #include "intel_panel.h"
+ #include "intel_pfit.h"
++#include "intel_quirks.h"
+ #include "intel_vdsc.h"
+ #include "intel_vdsc_regs.h"
+ #include "skl_scaler.h"
+@@ -955,7 +956,6 @@ gen11_dsi_set_transcoder_timings(struct intel_encoder *encoder,
+ 			       HACTIVE(hactive - 1) | HTOTAL(htotal - 1));
+ 	}
+ 
+-	/* TRANS_HSYNC register to be programmed only for video mode */
+ 	if (is_vid_mode(intel_dsi)) {
+ 		if (intel_dsi->video_mode == NON_BURST_SYNC_PULSE) {
+ 			/* BSPEC: hsync size should be atleast 16 pixels */
+@@ -966,18 +966,18 @@ gen11_dsi_set_transcoder_timings(struct intel_encoder *encoder,
+ 
+ 		if (hback_porch < 16)
+ 			drm_err(display->drm, "hback porch < 16 pixels\n");
++	}
+ 
+-		if (intel_dsi->dual_link) {
+-			hsync_start /= 2;
+-			hsync_end /= 2;
+-		}
++	if (intel_dsi->dual_link) {
++		hsync_start /= 2;
++		hsync_end /= 2;
++	}
+ 
+-		for_each_dsi_port(port, intel_dsi->ports) {
+-			dsi_trans = dsi_port_to_transcoder(port);
+-			intel_de_write(display,
+-				       TRANS_HSYNC(display, dsi_trans),
+-				       HSYNC_START(hsync_start - 1) | HSYNC_END(hsync_end - 1));
+-		}
++	for_each_dsi_port(port, intel_dsi->ports) {
++		dsi_trans = dsi_port_to_transcoder(port);
++		intel_de_write(display,
++			       TRANS_HSYNC(display, dsi_trans),
++			       HSYNC_START(hsync_start - 1) | HSYNC_END(hsync_end - 1));
+ 	}
+ 
+ 	/* program TRANS_VTOTAL register */
+@@ -1119,7 +1119,7 @@ static void gen11_dsi_config_util_pin(struct intel_encoder *encoder,
+ 	 * for dual link/DSI1 TE is from slave DSI1
+ 	 * through GPIO.
+ 	 */
+-	if (is_vid_mode(intel_dsi) || (intel_dsi->ports & BIT(PORT_B)))
++	if (is_vid_mode(intel_dsi) || intel_dsi->ports == BIT(PORT_B))
+ 		return;
+ 
+ 	tmp = intel_de_read(display, UTIL_PIN_CTL);
+@@ -1314,6 +1314,13 @@ static void gen11_dsi_disable_transcoder(struct intel_encoder *encoder)
+ 	enum port port;
+ 	enum transcoder dsi_trans;
+ 
++	/* Stop command mode updates before disabling the DSI transcoder. */
++	if (is_cmd_mode(intel_dsi)) {
++		for_each_dsi_port(port, intel_dsi->ports)
++			intel_de_rmw(display, DSI_CMD_FRMCTL(port),
++				     DSI_PERIODIC_FRAME_UPDATE_ENABLE, 0);
++	}
++
+ 	for_each_dsi_port(port, intel_dsi->ports) {
+ 		dsi_trans = dsi_port_to_transcoder(port);
+ 
+@@ -1325,7 +1332,8 @@ static void gen11_dsi_disable_transcoder(struct intel_encoder *encoder)
+ 		if (intel_de_wait_for_clear_ms(display, TRANSCONF(display, dsi_trans),
+ 					       TRANSCONF_STATE_ENABLE, 50))
+ 			drm_err(display->drm,
+-				"DSI trancoder not disabled\n");
++				"DSI transcoder %s on port %c not disabled\n",
++				transcoder_name(dsi_trans), port_name(port));
+ 	}
+ }
+ 
+@@ -1348,13 +1356,6 @@ static void gen11_dsi_deconfigure_trancoder(struct intel_encoder *encoder)
+ 	u32 tmp;
+ 	int ret;
+ 
+-	/* disable periodic update mode */
+-	if (is_cmd_mode(intel_dsi)) {
+-		for_each_dsi_port(port, intel_dsi->ports)
+-			intel_de_rmw(display, DSI_CMD_FRMCTL(port),
+-				     DSI_PERIODIC_FRAME_UPDATE_ENABLE, 0);
+-	}
+-
+ 	/* put dsi link in ULPS */
+ 	for_each_dsi_port(port, intel_dsi->ports) {
+ 		dsi_trans = dsi_port_to_transcoder(port);
+@@ -1531,11 +1532,9 @@ static void gen11_dsi_get_timings(struct intel_encoder *encoder,
+ 	adjusted_mode->crtc_hblank_start = adjusted_mode->crtc_hdisplay;
+ 	adjusted_mode->crtc_hblank_end = adjusted_mode->crtc_htotal;
+ 
+-	if (intel_dsi->operation_mode == INTEL_DSI_VIDEO_MODE) {
+-		if (intel_dsi->dual_link) {
+-			adjusted_mode->crtc_hsync_start *= 2;
+-			adjusted_mode->crtc_hsync_end *= 2;
+-		}
++	if (intel_dsi->dual_link) {
++		adjusted_mode->crtc_hsync_start *= 2;
++		adjusted_mode->crtc_hsync_end *= 2;
+ 	}
+ 	adjusted_mode->crtc_vblank_start = adjusted_mode->crtc_vdisplay;
+ 	adjusted_mode->crtc_vblank_end = adjusted_mode->crtc_vtotal;
+@@ -1766,6 +1765,26 @@ out:
+ static bool gen11_dsi_initial_fastset_check(struct intel_encoder *encoder,
+ 					    struct intel_crtc_state *crtc_state)
+ {
++	struct intel_display *display = to_intel_display(encoder);
++	struct intel_dsi *intel_dsi = enc_to_intel_dsi(encoder);
++
++	if (intel_has_quirk(display, QUIRK_DSI_DRC_WXX))
++		return true;
++
++	/*
++	 * The firmware state of dual-link command-mode panels may not match
++	 * the timings reconstructed from VBT.  A fastset then leaves the two
++	 * DSI links running with different state, which presents as a split
++	 * screen.  Reinitialize both links together during driver takeover.
++	 */
++	if (is_cmd_mode(intel_dsi) && intel_dsi->dual_link) {
++		drm_dbg_kms(encoder->base.dev,
++			    "Forcing full modeset for dual-link command-mode DSI\n");
++		crtc_state->uapi.mode_changed = true;
++
++		return false;
++	}
++
+ 	if (crtc_state->dsc.compression_enable) {
+ 		drm_dbg_kms(encoder->base.dev, "Forcing full modeset due to DSC being enabled\n");
+ 		crtc_state->uapi.mode_changed = true;

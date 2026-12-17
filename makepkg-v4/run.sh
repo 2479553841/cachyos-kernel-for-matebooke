@@ -24,7 +24,11 @@ echo "Updating packages"
 sudo pacman -Syyu --noconfirm
 
 ## Update checksums and generate .SRCINFO before building
-sed -i '/^    "config"$/a\    "0001-drm-i915-dsi-Bypass-GPIO-sequences-on-Huawei-Mateboo.patch"\n    "0002-drm-i915-dsb-Disable-DSB-for-DSI-outputs.patch"' PKGBUILD
+sed -i '/^    "config"$/a\    "0001-cuxc-drc-wxx-quirk-hsync-te-initial-commit.patch"\n    "0002-macrwfuse-0040-gpio-bypass.patch"\n    "0003-macrwfuse-0042-cursor-frame-update.patch"\n    "0004-macrwfuse-0043-resume-gpio-replay.patch"' PKGBUILD
+grep -q '0004-macrwfuse-0043' PKGBUILD || { echo "ERROR: patch insertion failed"; exit 1; }
+# Rename package so pacman -Syu never overwrites it with the official kernel
+sed -i 's/_pkgsuffix=cachyos-lto/_pkgsuffix=cachyos-matebooke/; s/_pkgsuffix=cachyos-gcc/_pkgsuffix=cachyos-matebooke/; s/_pkgsuffix=cachyos$/_pkgsuffix=cachyos-matebooke/' PKGBUILD
+grep -q 'cachyos-matebooke' PKGBUILD || { echo "ERROR: pkgbase rename failed"; exit 1; }
 echo "add patch successfully"
 if [ -n "$CHECKSUMS" ]; then
     echo "updating checksums"
@@ -40,7 +44,7 @@ fi
 if [ -n "$USE_PARU" ]; then
     paru -U --noconfirm --cleanafter
 else
-    makepkg -sc --skipinteg --noconfirm --log || true
+    makepkg -sc --skipinteg --noconfirm --log
 fi
 
 # Store the built package(s). Ensure permissions match the original PKGBUILD.
